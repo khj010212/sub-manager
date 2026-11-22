@@ -13,6 +13,8 @@ async function AuthRedirect() {
   } else {
     redirect('/login');
   }
+
+  return null;
 }
 
 export default function HomePage() {
