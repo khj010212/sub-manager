@@ -100,16 +100,22 @@ export default function DashboardPage() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
-  // 수동 추가 폼 상태
+  // 수동 추가 폼 상태 (Next.js 16 프리렌더 오류 방지를 위해 초기 날짜는 빈 문자열로 설정)
   const [newForm, setNewForm] = useState({
     serviceName: '',
     category: 'OTT',
     amount: '',
     billingCycle: 'MONTHLY' as 'MONTHLY' | 'YEARLY',
-    nextBillingDate: new Date().toISOString().split('T')[0],
+    nextBillingDate: '',
     paymentMethod: '',
     cancelUrl: '',
   });
+
+  // 클라이언트 마운트 후 기본 결제일(오늘) 설정
+  useEffect(() => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    setNewForm((prev) => (prev.nextBillingDate ? prev : { ...prev, nextBillingDate: todayStr }));
+  }, []);
 
   // 1. Supabase에서 사용자 구독 목록 초기 조회
   useEffect(() => {
