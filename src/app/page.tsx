@@ -1,7 +1,8 @@
+import { Suspense } from 'react';
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
 
-export default async function HomePage() {
+async function AuthRedirect() {
   const supabase = await createClient();
   const {
     data: { user },
@@ -12,4 +13,12 @@ export default async function HomePage() {
   } else {
     redirect('/login');
   }
+}
+
+export default function HomePage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen bg-gray-50" />}>
+      <AuthRedirect />
+    </Suspense>
+  );
 }
