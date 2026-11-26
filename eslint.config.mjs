@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // 단위 테스트 컴파일 산출물
+    "dist-test/**",
   ]),
 ]);
 

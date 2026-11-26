@@ -1,0 +1,25 @@
+{
+  // 단위 테스트 전용 빌드 설정: 의존성 추가 없이 tsc로 컴파일한 뒤 Node 내장 테스트 러너(node --test)로 실행합니다.
+  // Next/React에 의존하지 않는 순수 모듈(src/lib 일부)과 tests/ 만 포함합니다.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "noEmit": false,
+    "incremental": false,
+    "declaration": false,
+    "sourceMap": false,
+    "allowJs": false,
+    "rootDir": ".",
+    "outDir": "dist-test",
+    "plugins": []
+  },
+  "include": [
+    "src/lib/date.ts",
+    "src/lib/webhook.ts",
+    "src/lib/detector.ts",
+    "src/lib/cronAuth.ts",
+    "tests/**/*.ts"
+  ],
+  "exclude": ["node_modules", "dist-test"]
+}

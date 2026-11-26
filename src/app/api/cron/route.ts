@@ -1,6 +1,6 @@
-import { timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { isAuthorizedCronRequest } from '@/lib/cronAuth';
 import { getKSTDateString, rollOverPastDate } from '@/lib/date';
 import { getWebhookKind } from '@/lib/webhook';
 
@@ -24,14 +24,6 @@ function escapeHtml(value: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
-}
-
-// 상수 시간 비교 (타이밍 공격 방지). 길이가 다르면 바로 false
-function safeEqual(a: string, b: string): boolean {
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  return timingSafeEqual(bufA, bufB);
 }
 
 // Slack / Discord 웹훅 발송 (허용된 호스트만, 종류는 URL로 판별)
@@ -134,8 +126,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Server misconfigured' }, { status: 500 });
   }
 
-  const authHeader = request.headers.get('authorization') ?? '';
-  if (!safeEqual(authHeader, `Bearer ${cronSecret}`)) {
+  if (!isAuthorizedCronRequest(request.headers.get('authorization'), cronSecret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 

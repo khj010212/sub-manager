@@ -1,36 +1,77 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# 구독 매니저 (sub-manager)
 
-## Getting Started
+카드 명세서(Excel/CSV)를 올리면 정기결제를 자동으로 찾아주고, 고정 지출과 결제일을 한눈에 보여주는 구독 관리 앱입니다.
+결제일 3일 전에 이메일 / Slack / Discord로 알림을 보냅니다.
 
-First, run the development server:
+- 프레임워크: Next.js (App Router) + React + Tailwind CSS
+- 인증/DB: Supabase (Auth + Postgres + RLS)
+- 알림: Resend(이메일), Slack/Discord 웹훅
+- 배포: Vercel (Vercel Cron으로 매일 `/api/cron` 호출)
+
+## 주요 기능
+
+- 카드 명세서 업로드 → 정기결제 탐지 (EUC-KR/UTF-8 CSV, xlsx 지원). **파싱은 브라우저에서만 이뤄지며 명세서 원본은 서버로 전송되지 않습니다.**
+- 구독 직접 추가 / 일시정지 / 삭제, 카테고리별 월 환산 지출 통계
+- 결제일 D-3 알림 (이메일, Slack, Discord)
+
+## 시작하기
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+cp .env.example .env.local   # 값을 채워 넣으세요
+npm run dev                  # http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+### 환경변수
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+| 이름 | 필수 | 설명 |
+| --- | --- | --- |
+| `NEXT_PUBLIC_SUPABASE_URL` | O | Supabase 프로젝트 URL |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | O | Supabase anon 키 (RLS로 보호됨) |
+| `SUPABASE_SERVICE_ROLE_KEY` | 크론 | **서버 전용.** RLS를 우회하므로 `NEXT_PUBLIC_` 접두사 금지 |
+| `CRON_SECRET` | 크론 | `/api/cron` 인증용. 비어 있으면 크론은 500으로 요청을 거부합니다 |
+| `RESEND_API_KEY` | 선택 | 이메일 알림용 |
+| `RESEND_FROM_EMAIL` | 선택 | 발신 주소. 도메인 인증 필요 (미설정 시 `onboarding@resend.dev`는 계정 소유자에게만 발송 가능) |
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+### 데이터베이스
 
-## Learn More
+`supabase/migrations/`의 SQL을 Supabase SQL Editor나 CLI로 적용하세요.
+`subscriptions`, `user_settings` 테이블과 **본인 데이터만 접근하도록 하는 RLS 정책**이 들어 있습니다.
 
-To learn more about Next.js, take a look at the following resources:
+## 스크립트
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+| 명령 | 설명 |
+| --- | --- |
+| `npm run dev` | 개발 서버 |
+| `npm run build` | 프로덕션 빌드 (타입 검사 포함) |
+| `npm run lint` | ESLint |
+| `npm test` | 단위 테스트 (`tests/`, Node 내장 테스트 러너, 추가 의존성 없음) |
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+테스트는 `tsc`로 `dist-test/`에 컴파일한 뒤 `node --test`로 실행합니다.
+`it.todo` 성격의 `{ todo: ... }` 테스트는 아직 구현되지 않은 개선 목표이며, 실패해도 전체 결과에 영향을 주지 않습니다.
 
-## Deploy on Vercel
+## 구조
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+```
+src/
+  app/
+    api/cron/route.ts     결제일 이월 + D-3 알림 발송 (Vercel Cron, Bearer 인증)
+    dashboard/            구독 대시보드
+    import/               명세서 업로드 및 탐지 결과 검수
+    login/, auth/callback Supabase 인증
+  components/             공용 컴포넌트
+  lib/
+    date.ts               KST 기준 날짜 유틸 (월말 보정, 이월, D-day)
+    detector.ts           정기결제 탐지 엔진
+    statementParser.ts    카드사 명세서 파싱 (브라우저 전용)
+    webhook.ts            웹훅 URL 허용 목록 검증 (SSRF 방어)
+    cronAuth.ts           크론 요청 인증
+    subscriptionsRepo.ts  Supabase 데이터 접근
+tests/                    단위 테스트
+supabase/migrations/      DB 스키마 + RLS
+```
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## 날짜 처리 원칙
+
+- "오늘"은 항상 **KST(Asia/Seoul)** 기준입니다 (`getKSTDateString`). `new Date().toISOString()`을 직접 쓰면 KST 00~09시에 하루 전 날짜가 나옵니다.
+- 결제일이 말일(29~31일)인 달에 해당 일자가 없으면 그 달의 말일로 보정합니다. (예: 1/31 + 1개월 = 2/28)
