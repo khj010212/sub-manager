@@ -238,7 +238,9 @@ export function detectSubscriptions(transactions: RawTransaction[]): DetectedSub
   const clustersByService = new Map<string, Cluster[]>();
 
   for (const tx of prepared) {
-    const key = `${tx.normalized.serviceName}::${tx.currency}`;
+    // requiresRecurrence 여부도 키에 넣는다. 같은 서비스명이라도 구독 결제(CHATGPT)와
+    // 종량제 결제(OPENAI API)는 금액이 우연히 비슷해도 한 묶음으로 합치지 않기 위해서다.
+    const key = `${tx.normalized.serviceName}::${tx.currency}::${tx.normalized.requiresRecurrence ? 'r' : 'n'}`;
     const clusters = clustersByService.get(key) ?? [];
 
     let best: Cluster | undefined;
@@ -288,8 +290,13 @@ export function detectSubscriptions(transactions: RawTransaction[]): DetectedSub
       if (count >= 2) {
         const gap = daysBetween(dates[count - 2], latestDate);
         if (gap >= 25 && gap <= 35) {
+          // 모르는 가맹점은 우연히 31일 간격으로 2번 결제된 일상 지출과 구분이 안 되므로,
+          // 최근 3회가 연속으로 한 달 간격일 때만 월 구독으로 본다.
+          const confirmedMonthly =
+            cluster.normalized.isKnown ||
+            (count >= 3 && (() => { const g = daysBetween(dates[count - 3], dates[count - 2]); return g >= 25 && g <= 35; })());
           billingCycle = 'MONTHLY';
-          isRecurring = true;
+          isRecurring = confirmedMonthly;
         } else if (gap >= 350 && gap <= 380) {
           billingCycle = 'YEARLY';
           isRecurring = true;

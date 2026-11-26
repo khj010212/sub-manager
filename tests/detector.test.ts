@@ -7,8 +7,9 @@ function tx(date: string, merchant: string, amount: number): RawTransaction {
 }
 
 describe('detectSubscriptions - 반복 결제 탐지', () => {
-  test('알려지지 않은 가맹점도 약 한 달 간격으로 2회 이상이면 월 구독으로 탐지', () => {
+  test('알려지지 않은 가맹점도 약 한 달 간격으로 3회 연속이면 월 구독으로 탐지', () => {
     const [sub, ...rest] = detectSubscriptions([
+      tx('2026-08-15', 'ACME CLOUD', 5000),
       tx('2026-09-15', 'ACME CLOUD', 5000),
       tx('2026-10-15', 'ACME CLOUD', 5000),
     ]);
@@ -18,7 +19,7 @@ describe('detectSubscriptions - 반복 결제 탐지', () => {
     assert.equal(sub.category, '기타');
     assert.equal(sub.billingCycle, 'MONTHLY');
     assert.equal(sub.confidence, 'HIGH');
-    assert.equal(sub.occurrenceCount, 2);
+    assert.equal(sub.occurrenceCount, 3);
     assert.equal(sub.lastBillingDate, '2026-10-15');
     assert.equal(sub.nextBillingDate, '2026-11-15');
     assert.equal(sub.cancelUrl, undefined);
@@ -115,6 +116,7 @@ describe('detectSubscriptions - 알려진 서비스 규칙', () => {
 describe('detectSubscriptions - 입력 정규화', () => {
   test('가맹점명에서 (주)/주식회사와 중복 공백을 제거한다', () => {
     const [sub] = detectSubscriptions([
+      tx('2026-08-20', '(주) 에이스  클라우드', 7000),
       tx('2026-09-20', '(주) 에이스  클라우드', 7000),
       tx('2026-10-20', '(주) 에이스  클라우드', 7000),
     ]);
@@ -166,6 +168,7 @@ describe('detectSubscriptions - 금액 변동', () => {
 
   test('알려지지 않은 가맹점도 금액이 조금 바뀌어도 월 구독으로 탐지한다', () => {
     const result = detectSubscriptions([
+      tx('2026-09-15', 'ACME CLOUD', 5000),
       tx('2026-10-15', 'ACME CLOUD', 5000),
       tx('2026-11-15', 'ACME CLOUD', 5500),
     ]);
@@ -178,6 +181,7 @@ describe('detectSubscriptions - 금액 변동', () => {
   test('입력 순서가 뒤섞여도 날짜순으로 처리해 최신 금액을 쓴다', () => {
     const [sub] = detectSubscriptions([
       tx('2026-11-15', 'ACME CLOUD', 5500),
+      tx('2026-09-15', 'ACME CLOUD', 5000),
       tx('2026-10-15', 'ACME CLOUD', 5000),
     ]);
     assert.equal(sub.amount, 5500);
@@ -277,6 +281,7 @@ describe('detectSubscriptions - 외화(USD)', () => {
     const [sub] = detectSubscriptions([
       { date: '2026-10-09', merchant: 'GITHUB', amount: 4.0, currency: 'USD' },
       { date: '2026-11-09', merchant: 'GITHUB', amount: 4.0, currency: 'USD' },
+      { date: '2026-09-12', merchant: 'ACME APP', amount: 9.99, currency: 'USD' },
       { date: '2026-10-12', merchant: 'ACME APP', amount: 9.99, currency: 'USD' },
       { date: '2026-11-12', merchant: 'ACME APP', amount: 9.99, currency: 'USD' },
     ]);
@@ -284,5 +289,42 @@ describe('detectSubscriptions - 외화(USD)', () => {
     assert.equal(sub.serviceName, 'ACME APP');
     assert.equal(sub.amount, 9.99);
     assert.equal(sub.currency, 'USD');
+  });
+});
+
+describe('detectSubscriptions - 오탐 방지 (샘플 명세서에서 발견)', () => {
+  test('회귀: 모르는 가맹점이 우연히 31일 간격으로 2번만 결제된 건 구독이 아니다', () => {
+    assert.equal(
+      detectSubscriptions([tx('2026-07-12', 'CU 논현점', 3200), tx('2026-08-12', 'CU 논현점', 3200)]).length,
+      0
+    );
+  });
+
+  test('모르는 가맹점도 3회 중 최근 간격이 한 달이 아니면 구독이 아니다', () => {
+    assert.equal(
+      detectSubscriptions([
+        tx('2026-06-01', 'CU 논현점', 3200),
+        tx('2026-08-12', 'CU 논현점', 3200),
+        tx('2026-09-12', 'CU 논현점', 3200),
+      ]).length,
+      0
+    );
+  });
+
+  test('알려진 서비스는 2회만 결제돼도 HIGH 로 탐지한다', () => {
+    const [sub] = detectSubscriptions([tx('2026-09-05', 'NETFLIX.COM', 13500), tx('2026-10-05', 'NETFLIX.COM', 13500)]);
+    assert.equal(sub.confidence, 'HIGH');
+  });
+
+  test('회귀: ChatGPT 구독과 OpenAI API 결제는 금액이 비슷해도 합쳐지지 않는다', () => {
+    const result = detectSubscriptions([
+      tx('2026-08-02', 'OPENAI', 31800), // API 종량제, 구독 금액(30,300)과 20% 이내
+      tx('2026-08-20', 'OPENAI *CHATGPT SUBSCR', 30000),
+      tx('2026-09-20', 'OPENAI *CHATGPT SUBSCR', 30100),
+      tx('2026-10-20', 'OPENAI *CHATGPT SUBSCR', 30300),
+    ]);
+    const chatgpt = result.find((r) => r.serviceName === 'ChatGPT Plus');
+    assert.equal(chatgpt?.occurrenceCount, 3);
+    assert.equal(chatgpt?.amount, 30300);
   });
 });
