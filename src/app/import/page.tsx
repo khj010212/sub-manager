@@ -4,12 +4,16 @@ import React, { useState, useRef } from 'react';
 import { Upload, FileSpreadsheet, CheckCircle2, AlertCircle, Trash2, Sparkles } from 'lucide-react';
 import { parseStatementFile } from '@/lib/statementParser';
 import { DetectedSubscription, detectSubscriptions } from '@/lib/detector';
-import { insertSubscriptions } from '@/lib/subscriptionsRepo';
+import { fetchSubscriptions, insertSubscriptions } from '@/lib/subscriptionsRepo';
+import { isAlreadyRegistered, type SubscriptionIdentity } from '@/lib/dedupe';
+import { formatMoney, formatTotals, monthlyEquivalent, sumByCurrency } from '@/lib/money';
 import { useRouter } from 'next/navigation';
 
 interface EditableSubscription extends DetectedSubscription {
   id: string;
   selected: boolean;
+  /** 이미 내 구독 목록에 같은 서비스(이름+통화+주기)가 있음. 기본적으로 선택 해제된다. */
+  alreadyRegistered: boolean;
 }
 
 export default function ImportPage() {
@@ -22,22 +26,43 @@ export default function ImportPage() {
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
+  // 같은 명세서를 두 번 올려도 구독이 중복 저장되지 않도록, 이미 등록된 구독을 조회해 대조한다.
+  // 조회에 실패해도 가져오기 자체는 막지 않는다. (대조 없이 진행)
+  const loadExisting = async (): Promise<SubscriptionIdentity[]> => {
+    try {
+      return await fetchSubscriptions();
+    } catch (err) {
+      console.error('기존 구독 조회 실패(중복 확인 생략):', err);
+      return [];
+    }
+  };
+
   // detector가 분류한 category / cancelUrl / paymentMethod를 그대로 유지한다.
-  const mapToEditable = (detected: DetectedSubscription[]): EditableSubscription[] =>
-    detected.map((item, idx) => ({
-      ...item,
-      id: `${item.serviceName}-${idx}`,
-      selected: true,
-    }));
+  const mapToEditable = (
+    detected: DetectedSubscription[],
+    existing: SubscriptionIdentity[]
+  ): EditableSubscription[] =>
+    detected.map((item, idx) => {
+      const alreadyRegistered = isAlreadyRegistered(item, existing);
+      return {
+        ...item,
+        id: `${item.serviceName}-${idx}`,
+        selected: !alreadyRegistered,
+        alreadyRegistered,
+      };
+    });
 
   const handleFile = async (file: File) => {
     setError(null);
     setFileName(file.name);
 
     try {
-      const { transactions, detected } = await parseStatementFile(file);
+      const [{ transactions, detected }, existing] = await Promise.all([
+        parseStatementFile(file),
+        loadExisting(),
+      ]);
       setTotalTxCount(transactions.length);
-      setItems(mapToEditable(detected));
+      setItems(mapToEditable(detected, existing));
     } catch (err) {
       setError(err instanceof Error ? err.message : '파일을 읽는 중 오류가 발생했습니다.');
       setItems([]);
@@ -45,7 +70,7 @@ export default function ImportPage() {
   };
 
   // 실제 카드 명세서 없이도 바로 동작을 검증할 수 있는 샘플 데이터 로드
-  const loadSampleData = () => {
+  const loadSampleData = async () => {
     setError(null);
     setFileName('sample_shinhan_card_2026.csv');
     const sampleTx = [
@@ -56,9 +81,13 @@ export default function ImportPage() {
       { date: '2026-10-20', merchant: 'OPENAI *CHATGPT SUBSCR', amount: 29800, currency: 'KRW' },
       { date: '2026-11-20', merchant: 'OPENAI *CHATGPT SUBSCR', amount: 30200, currency: 'KRW' },
       { date: '2026-11-12', merchant: '스타벅스 강남역점', amount: 9500, currency: 'KRW' },
+      // 외화(USD) 구독 예시: 센트 단위까지 그대로 표시/저장되는지 확인용
+      { date: '2026-10-09', merchant: 'GITHUB', amount: 4, currency: 'USD' },
+      { date: '2026-11-09', merchant: 'GITHUB', amount: 4, currency: 'USD' },
     ];
+    const existing = await loadExisting();
     setTotalTxCount(sampleTx.length);
-    setItems(mapToEditable(detectSubscriptions(sampleTx)));
+    setItems(mapToEditable(detectSubscriptions(sampleTx), existing));
   };
 
   const updateItem = (id: string, patch: Partial<EditableSubscription>) => {
@@ -92,9 +121,18 @@ export default function ImportPage() {
   };
 
   const selectedCount = items.filter((i) => i.selected).length;
-  const estimatedMonthlyTotal = items
-    .filter((i) => i.selected)
-    .reduce((sum, item) => sum + (item.billingCycle === 'YEARLY' ? Math.round(item.amount / 12) : item.amount), 0);
+  const alreadyRegisteredCount = items.filter((i) => i.alreadyRegistered).length;
+  // 환율 없이 통화를 섞어 더하지 않고 통화별로 합산해서 보여준다.
+  const estimatedMonthlyText = formatTotals(
+    sumByCurrency(
+      items
+        .filter((i) => i.selected)
+        .map((item) => ({
+          amount: monthlyEquivalent(item.amount, item.billingCycle, item.currency),
+          currency: item.currency,
+        }))
+    )
+  );
 
   return (
     <div className="max-w-4xl mx-auto p-6 space-y-8">
@@ -168,11 +206,16 @@ export default function ImportPage() {
                 <p className="text-xs text-gray-500">
                   전체 {totalTxCount}건의 결제 중 <strong className="text-indigo-600">{items.length}건</strong>의 정기구독 의심 내역 발견
                 </p>
+                {alreadyRegisteredCount > 0 && (
+                  <p className="text-xs text-amber-700 mt-0.5">
+                    이미 등록된 구독 {alreadyRegisteredCount}건은 중복 저장을 막기 위해 선택이 해제되어 있어요.
+                  </p>
+                )}
               </div>
             </div>
             <div className="text-right">
               <p className="text-xs text-gray-500">선택 항목 월 환산 지출액</p>
-              <p className="text-lg font-bold text-gray-900">{estimatedMonthlyTotal.toLocaleString()}원 / 월</p>
+              <p className="text-lg font-bold text-gray-900">{estimatedMonthlyText} / 월</p>
             </div>
           </div>
 
@@ -213,6 +256,11 @@ export default function ImportPage() {
                       >
                         {item.confidence === 'HIGH' ? '반복결제 확인' : '구독서비스 추정'}
                       </span>
+                      {item.alreadyRegistered && (
+                        <span className="text-[11px] px-2 py-0.5 rounded-full font-medium bg-gray-200 text-gray-700">
+                          이미 등록됨
+                        </span>
+                      )}
                     </div>
                     <p className="text-xs text-gray-500 mt-1 px-1">
                       최근 결제일: {item.lastBillingDate} → 다음 예정일: {item.nextBillingDate}
@@ -243,7 +291,7 @@ export default function ImportPage() {
                   </select>
 
                   <div className="w-28 text-right font-semibold text-gray-900">
-                    {item.amount.toLocaleString()}원
+                    {formatMoney(item.amount, item.currency)}
                   </div>
 
                   <button
