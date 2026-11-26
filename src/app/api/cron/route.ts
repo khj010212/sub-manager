@@ -1,5 +1,8 @@
+import { timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { getKSTDateString, rollOverPastDate } from '@/lib/date';
+import { getWebhookKind } from '@/lib/webhook';
 
 interface SubscriptionRecord {
   id: string;
@@ -13,33 +16,36 @@ interface SubscriptionRecord {
   last_notified_for: string | null;
 }
 
-// 한국 시간(KST, UTC+9) 기준 YYYY-MM-DD 반환
-function getKSTDateString(offsetDays = 0): string {
-  const now = new Date();
-  const kstMs = now.getTime() + 9 * 60 * 60 * 1000 + offsetDays * 86400 * 1000;
-  return new Date(kstMs).toISOString().split('T')[0];
+// 이메일 HTML에 사용자 입력(서비스명 등)을 넣을 때 태그가 해석되지 않도록 이스케이프
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
-// 결제일이 이미 지났다면 주기에 맞춰 다음 결제일로 이월
-function rollOverPastDate(dateStr: string, cycle: 'MONTHLY' | 'YEARLY', todayKST: string): string {
-  let current = dateStr;
-  while (current < todayKST) {
-    const [y, m, d] = current.split('-').map(Number);
-    const next =
-      cycle === 'YEARLY'
-        ? new Date(Date.UTC(y + 1, m - 1, d))
-        : new Date(Date.UTC(y, m, d));
-    current = next.toISOString().split('T')[0];
-  }
-  return current;
+// 상수 시간 비교 (타이밍 공격 방지). 길이가 다르면 바로 false
+function safeEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
 }
 
-// Slack / Discord 웹훅 자동 판별 발송
+// Slack / Discord 웹훅 발송 (허용된 호스트만, 종류는 URL로 판별)
 async function sendWebhookNotification(
   webhookUrl: string,
   targetDate: string,
   items: SubscriptionRecord[]
 ) {
+  // 사용자가 저장한 URL을 서버가 호출하므로 SSRF 방지를 위해 호스트/경로를 서버에서 다시 검증
+  const kind = getWebhookKind(webhookUrl);
+  if (!kind) {
+    throw new Error('허용되지 않은 웹훅 주소입니다. (Slack 또는 Discord 웹훅만 지원)');
+  }
+
   const totalAmount = items.reduce((sum, item) => sum + Number(item.amount), 0);
   const lines = items.map(
     (item) =>
@@ -54,13 +60,14 @@ async function sendWebhookNotification(
     `총 예정 금액: **${totalAmount.toLocaleString()}원**`,
   ].join('\n');
 
-  const isDiscord = webhookUrl.includes('discord.com') || webhookUrl.includes('discordapp.com');
-  const body = isDiscord ? { content: message } : { text: message.replace(/\*\*/g, '*') };
+  const body = kind === 'discord' ? { content: message } : { text: message.replace(/\*\*/g, '*') };
 
   const res = await fetch(webhookUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+    redirect: 'error', // 허용 호스트에서 다른 주소로 리다이렉트되는 우회 차단
+    signal: AbortSignal.timeout(8000),
   });
 
   if (!res.ok) {
@@ -81,11 +88,16 @@ async function sendEmailNotification(
   const listHtml = items
     .map(
       (item) =>
-        `<li><strong>${item.service_name}</strong>: ${Number(item.amount).toLocaleString()}원 (${
+        `<li><strong>${escapeHtml(item.service_name)}</strong>: ${Number(item.amount).toLocaleString()}원 (${escapeHtml(
           item.payment_method || '결제수단 미지정'
-        })</li>`
+        )})</li>`
     )
     .join('');
+
+  // onboarding@resend.dev(기본값)는 Resend 계정 소유자 본인에게만 발송됩니다.
+  // 다른 사용자에게 보내려면 Resend에서 도메인을 인증하고 RESEND_FROM_EMAIL을 설정하세요.
+  // 예: RESEND_FROM_EMAIL="구독 매니저 <noti@your-domain.com>"
+  const from = process.env.RESEND_FROM_EMAIL || '구독 매니저 <onboarding@resend.dev>';
 
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
@@ -94,7 +106,7 @@ async function sendEmailNotification(
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
-      from: '구독 매니저 <onboarding@resend.dev>',
+      from,
       to: [toEmail],
       subject: `[결제 D-3] ${targetDate}에 ${items.length}건(${totalAmount.toLocaleString()}원)이 결제됩니다`,
       html: `
@@ -115,16 +127,27 @@ async function sendEmailNotification(
 
 export async function GET(request: Request) {
   // 1. 외부 무단 호출 차단 (Bearer 토큰 검증)
-  const authHeader = request.headers.get('authorization');
-  if (authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
+  // CRON_SECRET이 비어 있으면 "Bearer undefined"가 유효한 토큰이 되므로, 설정 누락 시 fail-closed
+  const cronSecret = process.env.CRON_SECRET;
+  if (!cronSecret) {
+    console.error('[cron] CRON_SECRET 환경변수가 설정되지 않아 요청을 거부했습니다.');
+    return NextResponse.json({ error: 'Server misconfigured' }, { status: 500 });
+  }
+
+  const authHeader = request.headers.get('authorization') ?? '';
+  if (!safeEqual(authHeader, `Bearer ${cronSecret}`)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!supabaseUrl || !serviceRoleKey) {
+    console.error('[cron] Supabase 환경변수(URL / SERVICE_ROLE_KEY)가 설정되지 않았습니다.');
+    return NextResponse.json({ error: 'Server misconfigured' }, { status: 500 });
+  }
+
   // RLS를 우회하여 전체 사용자 스케줄링을 처리하는 Admin 클라이언트
-  const supabaseAdmin = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!
-  );
+  const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey);
 
   const todayKST = getKSTDateString(0);
   const targetDateKST = getKSTDateString(3); // 오늘로부터 3일 뒤
@@ -189,19 +212,44 @@ export async function GET(request: Request) {
         .eq('user_id', userId)
         .maybeSingle();
 
+      // 채널(웹훅/이메일)별로 실패를 분리해서, 한 채널이 잘못 설정돼도 다른 채널은 발송되도록 함
+      const channelErrors: string[] = [];
+      let attemptedChannels = 0;
+      let deliveredChannels = 0;
+
       // 슬랙/디스코드 웹훅 발송
       if (settings?.webhook_url) {
-        await sendWebhookNotification(settings.webhook_url, targetDateKST, userItems);
+        attemptedChannels++;
+        try {
+          await sendWebhookNotification(settings.webhook_url, targetDateKST, userItems);
+          deliveredChannels++;
+        } catch (err) {
+          channelErrors.push(`webhook: ${err instanceof Error ? err.message : '발송 실패'}`);
+        }
       }
 
       // 이메일 발송 (기본값 true)
       const shouldSendEmail = settings?.email_enabled ?? true;
       if (shouldSendEmail && process.env.RESEND_API_KEY) {
-        const { data: userData } = await supabaseAdmin.auth.admin.getUserById(userId);
-        const email = userData?.user?.email;
-        if (email) {
+        attemptedChannels++;
+        try {
+          const { data: userData } = await supabaseAdmin.auth.admin.getUserById(userId);
+          const email = userData?.user?.email;
+          if (!email) throw new Error('사용자 이메일 주소를 찾을 수 없습니다.');
           await sendEmailNotification(email, targetDateKST, userItems);
+          deliveredChannels++;
+        } catch (err) {
+          channelErrors.push(`email: ${err instanceof Error ? err.message : '발송 실패'}`);
         }
+      }
+
+      if (channelErrors.length > 0) {
+        errors.push(`${userId}: ${channelErrors.join(' / ')}`);
+      }
+
+      // 시도한 채널이 전부 실패했다면 알림 완료로 기록하지 않음
+      if (attemptedChannels > 0 && deliveredChannels === 0) {
+        continue;
       }
 
       // 중복 발송 방지를 위해 알림 완료 날짜 기록

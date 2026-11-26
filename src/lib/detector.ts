@@ -1,3 +1,5 @@
+import { addCycleToDate } from './date';
+
 export interface RawTransaction {
   date?: string;
   transactionDate?: string;
@@ -62,7 +64,7 @@ const KNOWN_SERVICES: KnownServiceRule[] = [
     category: 'OTT',
   },
   {
-    keywords: ['COUPANG WOW', '쿠팡와우', '쿠팡 와우', '로켓와우'],
+    keywords: ['COUPANG WOW', '쿠팡와우', '쿠팡 와우', '로켓와우', '와우멤버십'],
     serviceName: '쿠팡 와우',
     category: '쇼핑',
     cancelUrl: 'https://mc.coupang.com/ssr/desktop/member/wow',
@@ -142,18 +144,6 @@ function normalizeMerchant(raw: string): {
     category: '기타',
     isKnown: false,
   };
-}
-
-function addCycleToDate(dateStr: string, cycle: 'MONTHLY' | 'YEARLY'): string {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  if (!y || !m || !d) return dateStr;
-
-  const next =
-    cycle === 'YEARLY'
-      ? new Date(Date.UTC(y + 1, m - 1, d))
-      : new Date(Date.UTC(y, m, d));
-
-  return next.toISOString().split('T')[0];
 }
 
 function daysBetween(dateA: string, dateB: string): number {

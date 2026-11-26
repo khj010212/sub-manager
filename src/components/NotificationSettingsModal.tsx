@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Bell, Mail, Webhook, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
+import { isAllowedWebhookUrl } from '@/lib/webhook';
 
 interface NotificationSettingsModalProps {
   isOpen: boolean;
@@ -75,10 +76,10 @@ export default function NotificationSettingsModal({
     setFeedback(null);
 
     const trimmedUrl = webhookUrl.trim();
-    if (trimmedUrl && !trimmedUrl.startsWith('https://')) {
+    if (trimmedUrl && !isAllowedWebhookUrl(trimmedUrl)) {
       setFeedback({
         type: 'error',
-        text: '웹훅 URL은 https:// 로 시작하는 올바른 주소여야 합니다.',
+        text: 'Slack(hooks.slack.com) 또는 Discord(discord.com) 웹훅 주소만 사용할 수 있습니다.',
       });
       return;
     }
