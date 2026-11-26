@@ -26,6 +26,7 @@ import {
   deleteSubscription,
 } from '@/lib/subscriptionsRepo';
 import NotificationSettingsModal from '@/components/NotificationSettingsModal';
+import { daysUntil, getKSTDateString } from '@/lib/date';
 
 export interface Subscription {
   id: string;
@@ -82,14 +83,6 @@ const CATEGORY_COLORS: Record<string, string> = {
   기타: 'bg-slate-500',
 };
 
-function getDDay(dateStr: string): number {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const target = new Date(dateStr);
-  target.setHours(0, 0, 0, 0);
-  return Math.round((target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-}
-
 export default function DashboardPage() {
   const router = useRouter();
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
@@ -111,11 +104,15 @@ export default function DashboardPage() {
     cancelUrl: '',
   });
 
-  // 클라이언트 마운트 후 기본 결제일(오늘) 설정
-  useEffect(() => {
-    const todayStr = new Date().toISOString().split('T')[0];
-    setNewForm((prev) => (prev.nextBillingDate ? prev : { ...prev, nextBillingDate: todayStr }));
-  }, []);
+  // 모달을 열 때(이벤트 핸들러) 기본 결제일을 오늘(KST)로 채운다.
+  // effect 안에서 setState를 호출하지 않으므로 react-hooks/set-state-in-effect에 걸리지 않고,
+  // 프리렌더 시점에는 Date를 쓰지 않는다.
+  const openAddModal = () => {
+    setNewForm((prev) =>
+      prev.nextBillingDate ? prev : { ...prev, nextBillingDate: getKSTDateString() }
+    );
+    setIsModalOpen(true);
+  };
 
   // 1. Supabase에서 사용자 구독 목록 초기 조회
   useEffect(() => {
@@ -150,7 +147,7 @@ export default function DashboardPage() {
     }, 0);
 
     const upcoming7Days = active.filter((item) => {
-      const d = getDDay(item.nextBillingDate);
+      const d = daysUntil(item.nextBillingDate);
       return d >= 0 && d <= 7;
     });
 
@@ -188,7 +185,7 @@ export default function DashboardPage() {
       .sort((a, b) => {
         if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
         if (sortBy === 'dday') {
-          return getDDay(a.nextBillingDate) - getDDay(b.nextBillingDate);
+          return daysUntil(a.nextBillingDate) - daysUntil(b.nextBillingDate);
         }
         const aMonthly = a.billingCycle === 'YEARLY' ? a.amount / 12 : a.amount;
         const bMonthly = b.billingCycle === 'YEARLY' ? b.amount / 12 : b.amount;
@@ -239,7 +236,7 @@ export default function DashboardPage() {
         category: 'OTT',
         amount: '',
         billingCycle: 'MONTHLY',
-        nextBillingDate: new Date().toISOString().split('T')[0],
+        nextBillingDate: getKSTDateString(),
         paymentMethod: '',
         cancelUrl: '',
       });
@@ -313,7 +310,7 @@ export default function DashboardPage() {
             명세서 업로드
           </Link>
           <button
-            onClick={() => setIsModalOpen(true)}
+            onClick={openAddModal}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 transition"
           >
             <Plus className="w-4 h-4" />
@@ -434,7 +431,7 @@ export default function DashboardPage() {
         ) : (
           <div className="divide-y divide-gray-200">
             {filteredList.map((item) => {
-              const dday = getDDay(item.nextBillingDate);
+              const dday = daysUntil(item.nextBillingDate);
               const cancelLink = item.cancelUrl || SERVICE_PRESETS[item.serviceName]?.cancelUrl;
 
               return (

@@ -10,10 +10,10 @@ import { useRouter } from 'next/navigation';
 interface EditableSubscription extends DetectedSubscription {
   id: string;
   selected: boolean;
-  category: string;
 }
 
 export default function ImportPage() {
+  const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [fileName, setFileName] = useState<string | null>(null);
@@ -22,12 +22,12 @@ export default function ImportPage() {
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
+  // detector가 분류한 category / cancelUrl / paymentMethod를 그대로 유지한다.
   const mapToEditable = (detected: DetectedSubscription[]): EditableSubscription[] =>
     detected.map((item, idx) => ({
       ...item,
       id: `${item.serviceName}-${idx}`,
       selected: true,
-      category: '기타',
     }));
 
   const handleFile = async (file: File) => {
@@ -65,31 +65,31 @@ export default function ImportPage() {
     setItems((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
   };
 
-const router = useRouter();
+  const handleSave = async () => {
+    const selectedItems = items.filter((item) => item.selected);
+    if (selectedItems.length === 0) return;
 
-const handleSave = async () => {
-  const selectedItems = items.filter((item) => item.selected);
-  if (selectedItems.length === 0) return;
-
-  setIsSaving(true);
-  try {
-    await insertSubscriptions(
-      selectedItems.map((item) => ({
-        serviceName: item.serviceName,
-        category: item.category,
-        amount: item.amount,
-        currency: item.currency,
-        billingCycle: item.billingCycle,
-        nextBillingDate: item.nextBillingDate,
-      }))
-    );
-    router.push('/dashboard');
-  } catch (err) {
-    alert(err instanceof Error ? err.message : '저장 중 오류가 발생했습니다.');
-  } finally {
-    setIsSaving(false);
-  }
-};
+    setIsSaving(true);
+    try {
+      await insertSubscriptions(
+        selectedItems.map((item) => ({
+          serviceName: item.serviceName,
+          category: item.category,
+          amount: item.amount,
+          currency: item.currency,
+          billingCycle: item.billingCycle,
+          nextBillingDate: item.nextBillingDate,
+          paymentMethod: item.paymentMethod,
+          cancelUrl: item.cancelUrl,
+        }))
+      );
+      router.push('/dashboard');
+    } catch (err) {
+      alert(err instanceof Error ? err.message : '저장 중 오류가 발생했습니다.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
 
   const selectedCount = items.filter((i) => i.selected).length;
   const estimatedMonthlyTotal = items
