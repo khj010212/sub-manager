@@ -20,6 +20,9 @@
 # production
 /build
 
+# unit test build output
+/dist-test/
+
 # misc
 .DS_Store
 *.pem

@@ -1,7 +1,8 @@
-import { timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { isAuthorizedCronRequest } from '@/lib/cronAuth';
 import { getKSTDateString, rollOverPastDate } from '@/lib/date';
+import { formatMoney, formatTotals, sumByCurrency } from '@/lib/money';
 import { getWebhookKind } from '@/lib/webhook';
 
 interface SubscriptionRecord {
@@ -16,6 +17,11 @@ interface SubscriptionRecord {
   last_notified_for: string | null;
 }
 
+// DB에서 온 amount 는 numeric 이 문자열로 올 수 있어 Number 로 변환하고, 통화 미지정은 KRW 로 본다.
+function toMoney(items: SubscriptionRecord[]) {
+  return items.map((item) => ({ amount: Number(item.amount), currency: item.currency || 'KRW' }));
+}
+
 // 이메일 HTML에 사용자 입력(서비스명 등)을 넣을 때 태그가 해석되지 않도록 이스케이프
 function escapeHtml(value: string): string {
   return value
@@ -24,14 +30,6 @@ function escapeHtml(value: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
-}
-
-// 상수 시간 비교 (타이밍 공격 방지). 길이가 다르면 바로 false
-function safeEqual(a: string, b: string): boolean {
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  return timingSafeEqual(bufA, bufB);
 }
 
 // Slack / Discord 웹훅 발송 (허용된 호스트만, 종류는 URL로 판별)
@@ -46,10 +44,10 @@ async function sendWebhookNotification(
     throw new Error('허용되지 않은 웹훅 주소입니다. (Slack 또는 Discord 웹훅만 지원)');
   }
 
-  const totalAmount = items.reduce((sum, item) => sum + Number(item.amount), 0);
+  const totalText = formatTotals(sumByCurrency(toMoney(items)));
   const lines = items.map(
     (item) =>
-      `• **${item.service_name}**: ${Number(item.amount).toLocaleString()}원 (${
+      `• **${item.service_name}**: ${formatMoney(Number(item.amount), item.currency)} (${
         item.payment_method || '결제수단 미지정'
       })`
   );
@@ -57,7 +55,7 @@ async function sendWebhookNotification(
   const message = [
     `🔔 **[구독 결제 D-3 알림]** (${targetDate} 결제 예정)`,
     ...lines,
-    `총 예정 금액: **${totalAmount.toLocaleString()}원**`,
+    `총 예정 금액: **${totalText}**`,
   ].join('\n');
 
   const body = kind === 'discord' ? { content: message } : { text: message.replace(/\*\*/g, '*') };
@@ -84,11 +82,13 @@ async function sendEmailNotification(
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) return;
 
-  const totalAmount = items.reduce((sum, item) => sum + Number(item.amount), 0);
+  const totalText = formatTotals(sumByCurrency(toMoney(items)));
   const listHtml = items
     .map(
       (item) =>
-        `<li><strong>${escapeHtml(item.service_name)}</strong>: ${Number(item.amount).toLocaleString()}원 (${escapeHtml(
+        `<li><strong>${escapeHtml(item.service_name)}</strong>: ${escapeHtml(
+          formatMoney(Number(item.amount), item.currency)
+        )} (${escapeHtml(
           item.payment_method || '결제수단 미지정'
         )})</li>`
     )
@@ -108,13 +108,13 @@ async function sendEmailNotification(
     body: JSON.stringify({
       from,
       to: [toEmail],
-      subject: `[결제 D-3] ${targetDate}에 ${items.length}건(${totalAmount.toLocaleString()}원)이 결제됩니다`,
+      subject: `[결제 D-3] ${targetDate}에 ${items.length}건(${totalText})이 결제됩니다`,
       html: `
         <div style="font-family: sans-serif; line-height: 1.6;">
           <h2>3일 뒤 정기구독 결제 예정 안내</h2>
           <p><strong>${targetDate}</strong>에 아래 구독 항목이 자동 결제될 예정입니다.</p>
           <ul>${listHtml}</ul>
-          <p><strong>총 예정 금액: ${totalAmount.toLocaleString()}원</strong></p>
+          <p><strong>총 예정 금액: ${escapeHtml(totalText)}</strong></p>
         </div>
       `,
     }),
@@ -134,8 +134,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Server misconfigured' }, { status: 500 });
   }
 
-  const authHeader = request.headers.get('authorization') ?? '';
-  if (!safeEqual(authHeader, `Bearer ${cronSecret}`)) {
+  if (!isAuthorizedCronRequest(request.headers.get('authorization'), cronSecret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 

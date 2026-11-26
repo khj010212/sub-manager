@@ -27,6 +27,7 @@ import {
 } from '@/lib/subscriptionsRepo';
 import NotificationSettingsModal from '@/components/NotificationSettingsModal';
 import { daysUntil, getKSTDateString } from '@/lib/date';
+import { formatMoney, formatTotals, isKRW, monthlyEquivalent, sumByCurrency } from '@/lib/money';
 
 export interface Subscription {
   id: string;
@@ -98,6 +99,7 @@ export default function DashboardPage() {
     serviceName: '',
     category: 'OTT',
     amount: '',
+    currency: 'KRW',
     billingCycle: 'MONTHLY' as 'MONTHLY' | 'YEARLY',
     nextBillingDate: '',
     paymentMethod: '',
@@ -135,28 +137,42 @@ export default function DashboardPage() {
   }, []);
 
   // 지출 통계 계산 (활성 구독 기준)
+  // 환율 없이 서로 다른 통화를 더할 수 없으므로, 월/연 지출과 카테고리 비중은 원화(KRW) 기준으로만 집계하고
+  // 외화 구독은 통화별로 따로 안내한다.
   const stats = useMemo(() => {
     const active = subscriptions.filter((s) => s.isActive);
+    const krwActive = active.filter((s) => isKRW(s.currency));
+    const foreignActive = active.filter((s) => !isKRW(s.currency));
 
-    const monthlyTotal = active.reduce((sum, item) => {
-      return sum + (item.billingCycle === 'YEARLY' ? Math.round(item.amount / 12) : item.amount);
-    }, 0);
+    const monthlyTotal = krwActive.reduce(
+      (sum, item) => sum + monthlyEquivalent(item.amount, item.billingCycle, item.currency),
+      0
+    );
 
-    const yearlyTotal = active.reduce((sum, item) => {
-      return sum + (item.billingCycle === 'YEARLY' ? item.amount : item.amount * 12);
-    }, 0);
+    const yearlyTotal = krwActive.reduce(
+      (sum, item) => sum + (item.billingCycle === 'YEARLY' ? item.amount : item.amount * 12),
+      0
+    );
 
+    // 외화 구독의 통화별 월 환산 합계 (원화 합계에는 포함하지 않음)
+    const foreignMonthlyTotals = sumByCurrency(
+      foreignActive.map((item) => ({
+        amount: monthlyEquivalent(item.amount, item.billingCycle, item.currency),
+        currency: item.currency,
+      }))
+    );
+
+    // 7일 이내 결제 예정은 통화를 섞지 않고 통화별로 합산해서 표시
     const upcoming7Days = active.filter((item) => {
       const d = daysUntil(item.nextBillingDate);
       return d >= 0 && d <= 7;
     });
+    const upcomingTotals = sumByCurrency(upcoming7Days);
 
-    const upcomingAmount = upcoming7Days.reduce((sum, item) => sum + item.amount, 0);
-
-    // 카테고리별 월 환산 지출 집계
+    // 카테고리별 월 환산 지출 집계 (원화 기준)
     const byCategoryMap = new Map<string, number>();
-    active.forEach((item) => {
-      const monthly = item.billingCycle === 'YEARLY' ? Math.round(item.amount / 12) : item.amount;
+    krwActive.forEach((item) => {
+      const monthly = monthlyEquivalent(item.amount, item.billingCycle, item.currency);
       byCategoryMap.set(item.category, (byCategoryMap.get(item.category) || 0) + monthly);
     });
 
@@ -172,8 +188,10 @@ export default function DashboardPage() {
       activeCount: active.length,
       monthlyTotal,
       yearlyTotal,
+      foreignCount: foreignActive.length,
+      foreignMonthlyTotals,
       upcomingCount: upcoming7Days.length,
-      upcomingAmount,
+      upcomingTotals,
       categoryBreakdown,
     };
   }, [subscriptions]);
@@ -187,9 +205,12 @@ export default function DashboardPage() {
         if (sortBy === 'dday') {
           return daysUntil(a.nextBillingDate) - daysUntil(b.nextBillingDate);
         }
-        const aMonthly = a.billingCycle === 'YEARLY' ? a.amount / 12 : a.amount;
-        const bMonthly = b.billingCycle === 'YEARLY' ? b.amount / 12 : b.amount;
-        return bMonthly - aMonthly;
+        // 서로 다른 통화는 직접 비교할 수 없으므로 원화 구독을 먼저, 그 안에서 금액 순으로 정렬
+        if (isKRW(a.currency) !== isKRW(b.currency)) return isKRW(a.currency) ? -1 : 1;
+        return (
+          monthlyEquivalent(b.amount, b.billingCycle, b.currency) -
+          monthlyEquivalent(a.amount, a.billingCycle, a.currency)
+        );
       });
   }, [subscriptions, selectedCategory, sortBy]);
 
@@ -201,6 +222,7 @@ export default function DashboardPage() {
       serviceName: name,
       category: preset.category,
       amount: String(preset.amount),
+      currency: 'KRW', // 프리셋 가격은 원화 기준
       cancelUrl: preset.cancelUrl,
     }));
   };
@@ -218,7 +240,7 @@ export default function DashboardPage() {
           serviceName: newForm.serviceName.trim(),
           category: newForm.category,
           amount: parsedAmount,
-          currency: 'KRW',
+          currency: newForm.currency,
           billingCycle: newForm.billingCycle,
           nextBillingDate: newForm.nextBillingDate,
           paymentMethod: newForm.paymentMethod.trim() || undefined,
@@ -235,6 +257,7 @@ export default function DashboardPage() {
         serviceName: '',
         category: 'OTT',
         amount: '',
+        currency: 'KRW',
         billingCycle: 'MONTHLY',
         nextBillingDate: getKSTDateString(),
         paymentMethod: '',
@@ -330,14 +353,14 @@ export default function DashboardPage() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white p-5 rounded-xl border border-gray-200 shadow-sm">
           <p className="text-xs font-medium text-gray-500">월 평균 고정 지출</p>
-          <p className="text-2xl font-bold text-gray-900 mt-1.5">{stats.monthlyTotal.toLocaleString()}원</p>
-          <p className="text-xs text-gray-400 mt-1">연간 결제 월 환산 포함</p>
+          <p className="text-2xl font-bold text-gray-900 mt-1.5">{formatMoney(stats.monthlyTotal, 'KRW')}</p>
+          <p className="text-xs text-gray-400 mt-1">연간 결제 월 환산 포함 (원화 기준)</p>
         </div>
 
         <div className="bg-white p-5 rounded-xl border border-gray-200 shadow-sm">
           <p className="text-xs font-medium text-gray-500">연간 예상 총 지출</p>
-          <p className="text-2xl font-bold text-indigo-600 mt-1.5">{stats.yearlyTotal.toLocaleString()}원</p>
-          <p className="text-xs text-gray-400 mt-1">현재 구독 유지 시 1년 기준</p>
+          <p className="text-2xl font-bold text-indigo-600 mt-1.5">{formatMoney(stats.yearlyTotal, 'KRW')}</p>
+          <p className="text-xs text-gray-400 mt-1">현재 구독 유지 시 1년 기준 (원화)</p>
         </div>
 
         <div className="bg-white p-5 rounded-xl border border-gray-200 shadow-sm">
@@ -351,17 +374,25 @@ export default function DashboardPage() {
             <p className="text-xs font-medium text-gray-500">7일 이내 결제 예정</p>
             {stats.upcomingCount > 0 && <BellRing className="w-4 h-4 text-amber-500" />}
           </div>
-          <p className="text-2xl font-bold text-amber-600 mt-1.5">{stats.upcomingAmount.toLocaleString()}원</p>
+          <p className="text-2xl font-bold text-amber-600 mt-1.5">{formatTotals(stats.upcomingTotals)}</p>
           <p className="text-xs text-gray-400 mt-1">예정 건수 {stats.upcomingCount}건</p>
         </div>
       </div>
+
+      {/* 외화 구독 안내: 환율 없이 원화 합계에 더하지 않고 통화별로 따로 보여준다 */}
+      {stats.foreignCount > 0 && (
+        <p className="text-xs text-gray-500 -mt-4">
+          외화 구독 {stats.foreignCount}개는 위 원화 합계에 포함되지 않았어요 · 월 환산{' '}
+          <span className="font-medium text-gray-700">{formatTotals(stats.foreignMonthlyTotals)}</span>
+        </p>
+      )}
 
       {/* 카테고리별 지출 비중 바 */}
       {stats.categoryBreakdown.length > 0 && (
         <div className="bg-white p-5 rounded-xl border border-gray-200 shadow-sm space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-gray-900">카테고리별 월 지출 비중</h2>
-            <span className="text-xs text-gray-400">월 환산 금액 기준</span>
+            <span className="text-xs text-gray-400">월 환산 금액 기준 (원화)</span>
           </div>
 
           <div className="w-full h-3 bg-gray-100 rounded-full overflow-hidden flex">
@@ -370,7 +401,7 @@ export default function DashboardPage() {
                 key={item.category}
                 style={{ width: `${item.ratio}%` }}
                 className={`${CATEGORY_COLORS[item.category] || 'bg-slate-400'} transition-all`}
-                title={`${item.category}: ${item.amount.toLocaleString()}원 (${item.ratio}%)`}
+                title={`${item.category}: ${formatMoney(item.amount, 'KRW')} (${item.ratio}%)`}
               />
             ))}
           </div>
@@ -381,7 +412,7 @@ export default function DashboardPage() {
                 <span className={`w-2.5 h-2.5 rounded-full ${CATEGORY_COLORS[item.category] || 'bg-slate-400'}`} />
                 <span className="font-medium text-gray-700">{item.category}</span>
                 <span className="text-gray-500">
-                  {item.amount.toLocaleString()}원 ({item.ratio}%)
+                  {formatMoney(item.amount, 'KRW')} ({item.ratio}%)
                 </span>
               </div>
             ))}
@@ -488,13 +519,15 @@ export default function DashboardPage() {
 
                     <div className="text-right min-w-[110px]">
                       <p className="font-bold text-gray-900">
-                        {item.amount.toLocaleString()}원
+                        {formatMoney(item.amount, item.currency)}
                         <span className="text-xs font-normal text-gray-500">
                           {item.billingCycle === 'YEARLY' ? ' / 년' : ' / 월'}
                         </span>
                       </p>
                       {item.billingCycle === 'YEARLY' && (
-                        <p className="text-[11px] text-gray-400">월 환산 {Math.round(item.amount / 12).toLocaleString()}원</p>
+                        <p className="text-[11px] text-gray-400">
+                          월 환산 {formatMoney(monthlyEquivalent(item.amount, item.billingCycle, item.currency), item.currency)}
+                        </p>
                       )}
                     </div>
 
@@ -608,16 +641,28 @@ export default function DashboardPage() {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-gray-700 mb-1">결제 금액 (원) *</label>
-                  <input
-                    type="number"
-                    required
-                    min={100}
-                    placeholder="14900"
-                    value={newForm.amount}
-                    onChange={(e) => setNewForm({ ...newForm, amount: e.target.value })}
-                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-indigo-500"
-                  />
+                  <label className="block text-xs font-medium text-gray-700 mb-1">결제 금액 *</label>
+                  <div className="flex gap-1.5">
+                    <select
+                      aria-label="통화"
+                      value={newForm.currency}
+                      onChange={(e) => setNewForm({ ...newForm, currency: e.target.value })}
+                      className="border border-gray-300 rounded-lg px-2 py-2 text-sm"
+                    >
+                      <option value="KRW">원</option>
+                      <option value="USD">$</option>
+                    </select>
+                    <input
+                      type="number"
+                      required
+                      min={isKRW(newForm.currency) ? 100 : 0.01}
+                      step={isKRW(newForm.currency) ? 1 : 0.01}
+                      placeholder={isKRW(newForm.currency) ? '14900' : '9.99'}
+                      value={newForm.amount}
+                      onChange={(e) => setNewForm({ ...newForm, amount: e.target.value })}
+                      className="w-full min-w-0 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
                 </div>
 
                 <div>

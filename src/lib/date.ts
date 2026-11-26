@@ -7,8 +7,9 @@ function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
+// 연도를 4자리로 패딩해야 'YYYY-MM-DD' 문자열 비교(사전식)가 날짜 순서와 일치한다.
 function formatYmd(y: number, m: number, d: number): string {
-  return `${y}-${pad2(m)}-${pad2(d)}`;
+  return `${String(y).padStart(4, '0')}-${pad2(m)}-${pad2(d)}`;
 }
 
 function parseYmd(dateStr: string): [number, number, number] | null {
@@ -22,8 +23,13 @@ function parseYmd(dateStr: string): [number, number, number] | null {
 }
 
 // m은 1~12. 해당 월의 마지막 날짜를 반환
+// (Date.UTC는 0~99년을 1900년대로 해석하므로 직접 계산한다)
 function daysInMonth(y: number, m: number): number {
-  return new Date(Date.UTC(y, m, 0)).getUTCDate();
+  if (m === 2) {
+    const isLeap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+    return isLeap ? 29 : 28;
+  }
+  return [4, 6, 9, 11].includes(m) ? 30 : 31;
 }
 
 /**
