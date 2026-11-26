@@ -104,11 +104,15 @@ export default function DashboardPage() {
     cancelUrl: '',
   });
 
-  // 클라이언트 마운트 후 기본 결제일(오늘) 설정
-  useEffect(() => {
-    const todayStr = getKSTDateString();
-    setNewForm((prev) => (prev.nextBillingDate ? prev : { ...prev, nextBillingDate: todayStr }));
-  }, []);
+  // 모달을 열 때(이벤트 핸들러) 기본 결제일을 오늘(KST)로 채운다.
+  // effect 안에서 setState를 호출하지 않으므로 react-hooks/set-state-in-effect에 걸리지 않고,
+  // 프리렌더 시점에는 Date를 쓰지 않는다.
+  const openAddModal = () => {
+    setNewForm((prev) =>
+      prev.nextBillingDate ? prev : { ...prev, nextBillingDate: getKSTDateString() }
+    );
+    setIsModalOpen(true);
+  };
 
   // 1. Supabase에서 사용자 구독 목록 초기 조회
   useEffect(() => {
@@ -306,7 +310,7 @@ export default function DashboardPage() {
             명세서 업로드
           </Link>
           <button
-            onClick={() => setIsModalOpen(true)}
+            onClick={openAddModal}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 transition"
           >
             <Plus className="w-4 h-4" />

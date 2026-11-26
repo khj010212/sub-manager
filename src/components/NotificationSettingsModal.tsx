@@ -10,25 +10,28 @@ interface NotificationSettingsModalProps {
   onClose: () => void;
 }
 
+// 열려 있을 때만 폼을 마운트한다. 열릴 때마다 상태(로딩/피드백)가 새로 초기화되므로
+// effect 안에서 상태를 리셋하는 setState 호출이 필요 없다.
 export default function NotificationSettingsModal({
   isOpen,
   onClose,
 }: NotificationSettingsModalProps) {
+  if (!isOpen) return null;
+  return <NotificationSettingsForm onClose={onClose} />;
+}
+
+function NotificationSettingsForm({ onClose }: { onClose: () => void }) {
   const supabase = createClient();
 
   const [userEmail, setUserEmail] = useState<string>('');
   const [webhookUrl, setWebhookUrl] = useState<string>('');
   const [emailEnabled, setEmailEnabled] = useState<boolean>(true);
-  const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [isLoading, setIsLoading] = useState<boolean>(true); // 마운트 직후 설정을 불러온다
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
-
     let isMounted = true;
-    setFeedback(null);
-    setIsLoading(true);
 
     async function loadSettings() {
       try {
@@ -67,9 +70,7 @@ export default function NotificationSettingsModal({
     return () => {
       isMounted = false;
     };
-  }, [isOpen, supabase]);
-
-  if (!isOpen) return null;
+  }, [supabase]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
