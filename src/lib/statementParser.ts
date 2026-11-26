@@ -28,6 +28,9 @@ export async function parseStatementFile(file: File): Promise<{
   const firstSheetName = workbook.SheetNames[0];
   const worksheet = workbook.Sheets[firstSheetName];
   const rows = XLSX.utils.sheet_to_json<unknown[]>(worksheet, { header: 1, defval: '' });
+  // SheetJS 는 CSV 의 "$4.00" 을 숫자 4 로 바꿔 버려 통화 기호가 사라진다.
+  // 셀에 표시되는 문자열(raw:false)을 따로 읽어 통화 판별에만 사용한다.
+  const displayRows = XLSX.utils.sheet_to_json<unknown[]>(worksheet, { header: 1, defval: '', raw: false });
 
   // 1. 상단 요약/안내 행을 건너뛰고 실제 테이블 헤더 행 위치 탐색
   const headerInfo = findHeaderRow(rows);
@@ -47,7 +50,8 @@ export async function parseStatementFile(file: File): Promise<{
     const rawMerchant = String(row[merchantCol] ?? '').trim();
     const rawAmount = row[amountCol];
 
-    const currency = detectCurrency(rawMerchant, String(rawAmount));
+    const displayAmount = displayRows[i]?.[amountCol];
+    const currency = detectCurrency(rawMerchant, `${String(rawAmount)} ${String(displayAmount ?? '')}`);
     const date = normalizeDate(rawDate);
     const amount = normalizeAmount(rawAmount, currency);
 
