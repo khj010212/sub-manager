@@ -19,6 +19,9 @@
     "src/lib/webhook.ts",
     "src/lib/detector.ts",
     "src/lib/cronAuth.ts",
+    "src/lib/money.ts",
+    "src/lib/dedupe.ts",
+    "src/lib/statementUtils.ts",
     "tests/**/*.ts"
   ],
   "exclude": ["node_modules", "dist-test"]

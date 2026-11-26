@@ -150,43 +150,139 @@ describe('detectSubscriptions - 입력 정규화', () => {
   });
 });
 
-// 아래는 "지금은 동작하지 않지만 다음 개선(탐지 정확도 PR)에서 만족시켜야 하는 목표"입니다.
-// todo 로 표시된 테스트는 실패해도 전체 결과를 실패로 만들지 않고, 통과하면 todo 를 제거하면 됩니다.
-describe('detectSubscriptions - 개선 목표 (todo)', () => {
-  test(
-    '환율/요금 인상으로 금액이 조금 바뀌어도 같은 구독으로 묶는다',
-    { todo: '현재는 서비스명+금액으로 그룹핑해서 금액이 다르면 별개 항목으로 갈라진다' },
-    () => {
-      const result = detectSubscriptions([
-        tx('2026-10-20', 'OPENAI *CHATGPT SUBSCR', 29800),
-        tx('2026-11-20', 'OPENAI *CHATGPT SUBSCR', 30200),
-      ]);
+describe('detectSubscriptions - 금액 변동', () => {
+  test('환율/요금 인상으로 금액이 조금 바뀌어도 같은 구독으로 묶고 최신 금액을 쓴다', () => {
+    const result = detectSubscriptions([
+      tx('2026-10-20', 'OPENAI *CHATGPT SUBSCR', 29800),
+      tx('2026-11-20', 'OPENAI *CHATGPT SUBSCR', 30200),
+    ]);
 
-      assert.equal(result.length, 1);
-      assert.equal(result[0].amount, 30200); // 최신 금액 기준
-      assert.equal(result[0].confidence, 'HIGH');
-    }
-  );
+    assert.equal(result.length, 1);
+    assert.equal(result[0].amount, 30200);
+    assert.equal(result[0].confidence, 'HIGH');
+    assert.equal(result[0].occurrenceCount, 2);
+    assert.equal(result[0].nextBillingDate, '2026-12-20');
+  });
 
-  test(
-    '알려지지 않은 가맹점도 금액이 조금 바뀌어도 월 구독으로 탐지한다',
-    { todo: '금액이 다르면 각각 1회 결제로 취급되어 탐지되지 않는다' },
-    () => {
-      const result = detectSubscriptions([
-        tx('2026-10-15', 'ACME CLOUD', 5000),
-        tx('2026-11-15', 'ACME CLOUD', 5500),
-      ]);
+  test('알려지지 않은 가맹점도 금액이 조금 바뀌어도 월 구독으로 탐지한다', () => {
+    const result = detectSubscriptions([
+      tx('2026-10-15', 'ACME CLOUD', 5000),
+      tx('2026-11-15', 'ACME CLOUD', 5500),
+    ]);
 
-      assert.equal(result.length, 1);
-      assert.equal(result[0].billingCycle, 'MONTHLY');
-    }
-  );
+    assert.equal(result.length, 1);
+    assert.equal(result[0].billingCycle, 'MONTHLY');
+    assert.equal(result[0].amount, 5500);
+  });
 
-  test(
-    '음수 금액(취소/환불) 거래는 결제로 집계하지 않는다',
-    { todo: '현재 Math.abs 로 양수 처리되어 환불이 결제로 잡힌다 (파서가 먼저 걸러서 현재는 노출되지 않음)' },
-    () => {
-      assert.deepEqual(detectSubscriptions([tx('2026-11-05', 'NETFLIX', -13500)]), []);
-    }
-  );
+  test('입력 순서가 뒤섞여도 날짜순으로 처리해 최신 금액을 쓴다', () => {
+    const [sub] = detectSubscriptions([
+      tx('2026-11-15', 'ACME CLOUD', 5500),
+      tx('2026-10-15', 'ACME CLOUD', 5000),
+    ]);
+    assert.equal(sub.amount, 5500);
+    assert.equal(sub.lastBillingDate, '2026-11-15');
+  });
+
+  test('금액 차이가 크면 다른 요금제로 보고 별도 항목으로 둔다', () => {
+    const result = detectSubscriptions([
+      tx('2026-10-05', 'SPOTIFY', 10900),
+      tx('2026-11-05', 'SPOTIFY', 10900),
+      tx('2026-10-12', 'SPOTIFY', 16350), // 패밀리 요금제
+      tx('2026-11-12', 'SPOTIFY', 16350),
+    ]);
+
+    assert.deepEqual(result.map((r) => r.amount), [16350, 10900]);
+    assert.ok(result.every((r) => r.confidence === 'HIGH'));
+  });
+
+  test('통화가 다르면 같은 서비스여도 합치지 않는다', () => {
+    const result = detectSubscriptions([
+      { date: '2026-10-05', merchant: 'NETFLIX', amount: 13500, currency: 'KRW' },
+      { date: '2026-11-05', merchant: 'NETFLIX', amount: 9.99, currency: 'USD' },
+    ]);
+    assert.equal(result.length, 2);
+    assert.deepEqual(result.map((r) => r.currency).sort(), ['KRW', 'USD']);
+  });
+});
+
+describe('detectSubscriptions - 오탐 방지', () => {
+  test('OpenAI API 종량제(금액이 매번 다름)는 구독으로 보지 않는다', () => {
+    const result = detectSubscriptions([
+      { date: '2026-09-02', merchant: 'OPENAI', amount: 4200, currency: 'KRW' },
+      { date: '2026-10-02', merchant: 'OPENAI', amount: 31800, currency: 'KRW' },
+      { date: '2026-11-02', merchant: 'OPENAI', amount: 9100, currency: 'KRW' },
+    ]);
+    assert.deepEqual(result, []);
+  });
+
+  test('OpenAI/Anthropic 결제가 1회뿐이면 구독으로 단정하지 않는다', () => {
+    assert.deepEqual(detectSubscriptions([tx('2026-11-02', 'OPENAI', 30000)]), []);
+    assert.deepEqual(detectSubscriptions([tx('2026-11-02', 'ANTHROPIC', 28000)]), []);
+  });
+
+  test('OpenAI 결제가 같은 금액으로 매달 반복되면 구독으로 본다', () => {
+    const [sub] = detectSubscriptions([
+      tx('2026-10-02', 'OPENAI', 30000),
+      tx('2026-11-02', 'OPENAI', 30000),
+    ]);
+    assert.equal(sub.serviceName, 'ChatGPT Plus');
+    assert.equal(sub.confidence, 'HIGH');
+  });
+
+  test('CHATGPT / CLAUDE.AI 처럼 구독 서비스가 명확한 표기는 1회 결제도 추정 탐지한다', () => {
+    assert.equal(detectSubscriptions([tx('2026-11-02', 'OPENAI *CHATGPT SUBSCR', 30000)])[0].serviceName, 'ChatGPT Plus');
+    assert.equal(detectSubscriptions([tx('2026-11-02', 'CLAUDE.AI SUBSCRIPTION', 28000)])[0].serviceName, 'Claude Pro');
+  });
+
+  test('디즈니랜드/디즈니스토어는 Disney+ 로 분류하지 않는다', () => {
+    assert.deepEqual(detectSubscriptions([tx('2026-11-02', 'DISNEYLAND PARIS', 250000)]), []);
+    assert.equal(detectSubscriptions([tx('2026-11-02', 'DISNEY PLUS', 9900)])[0].serviceName, 'Disney+');
+    assert.equal(detectSubscriptions([tx('2026-11-02', '디즈니플러스', 9900)])[0].serviceName, 'Disney+');
+  });
+
+  test('멜론(과일) 같은 단발 결제는 음악 구독으로 보지 않지만, 매달 같은 금액이면 구독으로 본다', () => {
+    assert.deepEqual(detectSubscriptions([tx('2026-11-02', '과일나라 멜론', 18000)]), []);
+
+    const [sub] = detectSubscriptions([
+      tx('2026-10-02', '멜론', 10900),
+      tx('2026-11-02', '멜론', 10900),
+    ]);
+    assert.equal(sub.category, '음악');
+    assert.equal(sub.confidence, 'HIGH');
+  });
+
+  test('알려진 서비스라도 주기가 아닌 간격의 2회 결제는 HIGH 가 아니라 추정(MEDIUM)', () => {
+    const [sub] = detectSubscriptions([
+      tx('2026-11-01', 'NETFLIX', 13500),
+      tx('2026-11-11', 'NETFLIX', 13500),
+    ]);
+    assert.equal(sub.confidence, 'MEDIUM');
+  });
+
+  test('음수 금액(취소/환불) 거래는 결제로 집계하지 않는다', () => {
+    assert.deepEqual(detectSubscriptions([tx('2026-11-05', 'NETFLIX', -13500)]), []);
+
+    // 결제와 환불이 섞여 있어도 환불은 결제 이력에 들어가지 않는다
+    const [sub] = detectSubscriptions([
+      tx('2026-10-05', 'NETFLIX', 13500),
+      tx('2026-10-20', 'NETFLIX', -13500),
+    ]);
+    assert.equal(sub.occurrenceCount, 1);
+  });
+});
+
+describe('detectSubscriptions - 외화(USD)', () => {
+  test('소수점 금액을 반올림하지 않고 그대로 보존한다', () => {
+    const [sub] = detectSubscriptions([
+      { date: '2026-10-09', merchant: 'GITHUB', amount: 4.0, currency: 'USD' },
+      { date: '2026-11-09', merchant: 'GITHUB', amount: 4.0, currency: 'USD' },
+      { date: '2026-10-12', merchant: 'ACME APP', amount: 9.99, currency: 'USD' },
+      { date: '2026-11-12', merchant: 'ACME APP', amount: 9.99, currency: 'USD' },
+    ]);
+
+    assert.equal(sub.serviceName, 'ACME APP');
+    assert.equal(sub.amount, 9.99);
+    assert.equal(sub.currency, 'USD');
+  });
 });
