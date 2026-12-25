@@ -108,6 +108,7 @@ export default function ImportPage() {
           currency: item.currency,
           billingCycle: item.billingCycle,
           nextBillingDate: item.nextBillingDate,
+          billingDay: item.billingDay,
           paymentMethod: item.paymentMethod,
           cancelUrl: item.cancelUrl,
         }))

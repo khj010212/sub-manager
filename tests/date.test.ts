@@ -5,6 +5,7 @@ import {
   addMonths,
   daysUntil,
   getKSTDateString,
+  resolveBillingDay,
   rollOverPastDate,
 } from '../src/lib/date';
 
@@ -66,6 +67,26 @@ describe('rollOverPastDate', () => {
     assert.equal(rollOverPastDate('2026-01-31', 'MONTHLY', '2026-06-01'), '2026-06-30');
   });
 
+  test('회귀: 매일 크론이 돌며 결과를 다시 저장해도 31일 결제가 28일로 굳지 않는다', () => {
+    // 크론처럼 매번 "직전에 저장된 날짜"를 입력으로 넣는다.
+    const billingDay = 31;
+    let stored = '2027-01-31';
+    const seen: string[] = [];
+    for (const today of ['2027-02-01', '2027-03-01', '2027-04-01', '2027-05-01']) {
+      stored = rollOverPastDate(stored, 'MONTHLY', today, billingDay);
+      seen.push(stored);
+    }
+    assert.deepEqual(seen, ['2027-02-28', '2027-03-31', '2027-04-30', '2027-05-31']);
+  });
+
+  test('회귀: 윤일(2/29) 연간 결제는 다음 윤년에 2/29로 돌아온다', () => {
+    assert.equal(rollOverPastDate('2027-02-28', 'YEARLY', '2027-03-01', 29), '2028-02-29');
+  });
+
+  test('billingDay가 없으면(기존 데이터) 저장된 날짜의 일자를 기준으로 한다', () => {
+    assert.equal(rollOverPastDate('2027-02-28', 'MONTHLY', '2027-03-01', null), '2027-03-28');
+  });
+
   test('연간 결제 이월 (윤일 포함)', () => {
     assert.equal(rollOverPastDate('2024-02-29', 'YEARLY', '2026-01-01'), '2026-02-28');
     assert.equal(rollOverPastDate('2025-11-01', 'YEARLY', '2026-11-26'), '2027-11-01');
@@ -85,6 +106,20 @@ describe('rollOverPastDate', () => {
     assert.equal(addMonths('0099-01-31', 1), '0099-02-28');
     assert.equal(addMonths('0100-01-31', 1), '0100-02-28'); // 100년은 평년
     assert.equal(addMonths('0400-01-31', 1), '0400-02-29'); // 400년은 윤년
+  });
+});
+
+describe('resolveBillingDay', () => {
+  test('유효한 billingDay는 그대로, 없거나 범위를 벗어나면 날짜의 일자를 쓴다', () => {
+    assert.equal(resolveBillingDay('2027-02-28', 31), 31);
+    assert.equal(resolveBillingDay('2027-02-28'), 28);
+    assert.equal(resolveBillingDay('2027-02-28', null), 28);
+    assert.equal(resolveBillingDay('2027-02-28', 0), 28);
+    assert.equal(resolveBillingDay('2027-02-28', 32), 28);
+  });
+
+  test('날짜도 잘못됐으면 undefined', () => {
+    assert.equal(resolveBillingDay('garbage'), undefined);
   });
 });
 

@@ -56,6 +56,27 @@ describe('detectSubscriptions - 반복 결제 탐지', () => {
 
     assert.equal(sub.billingCycle, 'MONTHLY');
     assert.equal(sub.nextBillingDate, '2027-02-28');
+    assert.equal(sub.billingDay, 31);
+  });
+
+  test('회귀: 마지막 결제가 말일로 보정된 날짜여도 이전 결제에서 원래 결제일을 찾는다', () => {
+    const [sub] = detectSubscriptions([
+      tx('2027-01-31', 'NETFLIX', 13500),
+      tx('2027-02-28', 'NETFLIX', 13500),
+    ]);
+
+    assert.equal(sub.billingDay, 31);
+    assert.equal(sub.nextBillingDate, '2027-03-31');
+  });
+
+  test('말일이 아닌 결제는 이전 결제가 며칠 늦었더라도 최근 결제일을 따른다', () => {
+    const [sub] = detectSubscriptions([
+      tx('2026-09-17', 'NETFLIX', 13500),
+      tx('2026-10-15', 'NETFLIX', 13500),
+    ]);
+
+    assert.equal(sub.billingDay, 15);
+    assert.equal(sub.nextBillingDate, '2026-11-15');
   });
 });
 

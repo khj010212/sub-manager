@@ -37,6 +37,7 @@ export interface Subscription {
   currency: string;
   billingCycle: 'MONTHLY' | 'YEARLY';
   nextBillingDate: string; // YYYY-MM-DD
+  billingDay?: number; // 원래 결제 일자 (1~31). 생략하면 nextBillingDate의 일자
   paymentMethod?: string;
   cancelUrl?: string;
   isActive: boolean;
