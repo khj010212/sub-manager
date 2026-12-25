@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { isAuthorizedCronRequest } from '@/lib/cronAuth';
-import { getKSTDateString, rollOverPastDate } from '@/lib/date';
+import { getKSTDateString, resolveBillingDay, rollOverPastDate } from '@/lib/date';
 import { formatMoney, formatTotals, sumByCurrency } from '@/lib/money';
 import { getWebhookKind } from '@/lib/webhook';
 
@@ -152,19 +152,31 @@ export async function GET(request: Request) {
   const targetDateKST = getKSTDateString(3); // 오늘로부터 3일 뒤
 
   // 2. 결제일이 지난 활성 구독의 다음 결제일 자동 갱신
-  const { data: overdueSubs } = await supabaseAdmin
+  const { data: overdueSubs, error: overdueError } = await supabaseAdmin
     .from('subscriptions')
-    .select('id, billing_cycle, next_billing_date')
+    .select('id, billing_cycle, next_billing_date, billing_day')
     .eq('is_active', true)
     .lt('next_billing_date', todayKST);
+
+  // 이월 조회가 실패해도(예: billing_day 마이그레이션 누락) 알림은 계속 보내되, 원인은 로그로 남긴다.
+  if (overdueError) {
+    console.error('[cron] 지난 결제일 조회 실패:', overdueError.message);
+  }
 
   let rolledOverCount = 0;
   if (overdueSubs && overdueSubs.length > 0) {
     for (const sub of overdueSubs) {
-      const nextDate = rollOverPastDate(sub.next_billing_date, sub.billing_cycle, todayKST);
+      // next_billing_date는 말일로 보정된 값일 수 있으므로 원래 결제 일자(billing_day) 기준으로 이월한다.
+      const billingDay = resolveBillingDay(sub.next_billing_date, sub.billing_day);
+      const nextDate = rollOverPastDate(
+        sub.next_billing_date,
+        sub.billing_cycle,
+        todayKST,
+        billingDay
+      );
       await supabaseAdmin
         .from('subscriptions')
-        .update({ next_billing_date: nextDate })
+        .update({ next_billing_date: nextDate, billing_day: billingDay })
         .eq('id', sub.id);
       rolledOverCount++;
     }

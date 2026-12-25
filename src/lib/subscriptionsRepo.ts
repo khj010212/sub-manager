@@ -1,4 +1,5 @@
 import { createClient } from '@/lib/supabase/client';
+import { resolveBillingDay } from '@/lib/date';
 import type { Subscription } from '@/app/dashboard/page';
 
 interface SubscriptionRow {
@@ -10,6 +11,7 @@ interface SubscriptionRow {
   currency: string;
   billing_cycle: 'MONTHLY' | 'YEARLY';
   next_billing_date: string;
+  billing_day: number | null;
   payment_method: string | null;
   cancel_url: string | null;
   is_active: boolean;
@@ -24,6 +26,7 @@ function mapRowToSubscription(row: SubscriptionRow): Subscription {
     currency: row.currency,
     billingCycle: row.billing_cycle,
     nextBillingDate: row.next_billing_date,
+    billingDay: row.billing_day ?? undefined,
     paymentMethod: row.payment_method ?? undefined,
     cancelUrl: row.cancel_url ?? undefined,
     isActive: row.is_active,
@@ -59,6 +62,7 @@ export async function insertSubscriptions(
     currency: item.currency || 'KRW',
     billing_cycle: item.billingCycle,
     next_billing_date: item.nextBillingDate,
+    billing_day: resolveBillingDay(item.nextBillingDate, item.billingDay),
     payment_method: item.paymentMethod || null,
     cancel_url: item.cancelUrl || null,
     is_active: true,

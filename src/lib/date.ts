@@ -60,20 +60,41 @@ export function addMonths(dateStr: string, months: number, anchorDay?: number): 
   return formatYmd(targetYear, targetMonth, day);
 }
 
-export function addCycleToDate(dateStr: string, cycle: BillingCycle): string {
-  return addMonths(dateStr, cycle === 'YEARLY' ? 12 : 1);
+export function addCycleToDate(dateStr: string, cycle: BillingCycle, billingDay?: number): string {
+  return addMonths(dateStr, cycle === 'YEARLY' ? 12 : 1, billingDay);
+}
+
+/** dateStr이 그 달의 마지막 날인지 여부 */
+export function isLastDayOfMonth(dateStr: string): boolean {
+  const parsed = parseYmd(dateStr);
+  return parsed !== null && parsed[2] === daysInMonth(parsed[0], parsed[1]);
+}
+
+/**
+ * 원래 결제 일자(1~31)를 결정합니다.
+ * 저장된 billingDay가 유효하면 그 값을, 없으면(컬럼 추가 전 데이터) dateStr의 일자를 씁니다.
+ */
+export function resolveBillingDay(dateStr: string, billingDay?: number | null): number | undefined {
+  if (billingDay != null && Number.isInteger(billingDay) && billingDay >= 1 && billingDay <= 31) {
+    return billingDay;
+  }
+  return parseYmd(dateStr)?.[2];
 }
 
 /**
  * 결제일이 이미 지났다면 주기에 맞춰 오늘 이후의 가장 가까운 결제일로 이월합니다.
- * 한 번의 이월 안에서는 원래 일자(anchor)를 유지합니다.
- * (예: 1/31 결제 → 2/28 → 3/31, 3/3으로 밀리지 않음)
+ * dateStr은 이미 말일로 보정된 날짜(2/28)일 수 있으므로, 원래 결제 일자를 billingDay로 받아
+ * 보정된 일자가 굳지 않게 합니다. (예: 31일 결제 → 2/28 → 3/31)
  */
-export function rollOverPastDate(dateStr: string, cycle: BillingCycle, todayStr: string): string {
-  const parsed = parseYmd(dateStr);
-  if (!parsed) return dateStr;
+export function rollOverPastDate(
+  dateStr: string,
+  cycle: BillingCycle,
+  todayStr: string,
+  billingDay?: number | null
+): string {
+  const anchorDay = resolveBillingDay(dateStr, billingDay);
+  if (!parseYmd(dateStr)) return dateStr;
 
-  const anchorDay = parsed[2];
   const step = cycle === 'YEARLY' ? 12 : 1;
 
   let current = dateStr;

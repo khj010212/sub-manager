@@ -1,4 +1,4 @@
-import { addCycleToDate } from './date';
+import { addCycleToDate, isLastDayOfMonth } from './date';
 
 export interface RawTransaction {
   date?: string;
@@ -21,6 +21,7 @@ export interface DetectedSubscription {
   currency: string;
   billingCycle: 'MONTHLY' | 'YEARLY';
   nextBillingDate: string;
+  billingDay: number; // 원래 결제 일자 (1~31)
   lastBillingDate: string;
   paymentMethod?: string;
   cancelUrl?: string;
@@ -190,6 +191,17 @@ function isWithinTolerance(a: number, b: number): boolean {
   return Math.abs(a - b) / Math.max(a, b) <= AMOUNT_TOLERANCE;
 }
 
+/**
+ * 결제 이력에서 원래 결제 일자를 추정한다.
+ * 최근 결제가 그 달의 말일이면 보정된 날짜일 수 있으므로(1/31 → 2/28) 이력 중 가장 큰 일자를 쓴다.
+ * 말일이 아니면 보정이 일어나지 않은 것이므로 최근 결제의 일자를 그대로 쓴다.
+ */
+function inferBillingDay(dates: string[]): number {
+  const dayOf = (date: string) => Number(date.slice(8, 10));
+  const latest = dates[dates.length - 1];
+  return isLastDayOfMonth(latest) ? Math.max(...dates.map(dayOf)) : dayOf(latest);
+}
+
 interface Cluster {
   normalized: NormalizedMerchant;
   rawMerchant: string;
@@ -314,6 +326,8 @@ export function detectSubscriptions(transactions: RawTransaction[]): DetectedSub
 
       if (!isSubscription) continue;
 
+      const billingDay = inferBillingDay(dates);
+
       results.push({
         id: `detected-${idx++}`,
         serviceName: cluster.normalized.serviceName,
@@ -323,7 +337,8 @@ export function detectSubscriptions(transactions: RawTransaction[]): DetectedSub
         currency: cluster.currency,
         billingCycle,
         lastBillingDate: latestDate,
-        nextBillingDate: addCycleToDate(latestDate, billingCycle),
+        nextBillingDate: addCycleToDate(latestDate, billingCycle, billingDay),
+        billingDay,
         paymentMethod: cluster.paymentMethod,
         cancelUrl: cluster.normalized.cancelUrl,
         confidence,
