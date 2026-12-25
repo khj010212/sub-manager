@@ -3,6 +3,14 @@
 카드 명세서(Excel/CSV)를 올리면 정기결제를 자동으로 찾아주고, 고정 지출과 결제일을 한눈에 보여주는 구독 관리 앱입니다.
 결제일 3일 전에 이메일 / Slack / Discord로 알림을 보냅니다.
 
+**배포 주소: https://sub-manager-2fdp.vercel.app** (이메일 또는 Google 계정으로 가입 후 이용)
+
+| 대시보드 | 명세서 업로드 |
+| --- | --- |
+| ![월 지출 합계와 다가오는 결제일을 보여주는 대시보드](docs/images/dashboard.png) | ![카드 명세서에서 정기결제를 찾아낸 화면](docs/images/import.png) |
+
+<sub>화면의 구독 내역은 예시 데이터입니다.</sub>
+
 - 프레임워크: Next.js (App Router) + React + Tailwind CSS
 - 인증/DB: Supabase (Auth + Postgres + RLS)
 - 알림: Resend(이메일), Slack/Discord 웹훅
@@ -35,7 +43,7 @@ npm run dev                  # http://localhost:3000
 
 ### 데이터베이스
 
-`supabase/migrations/`의 SQL을 Supabase SQL Editor나 CLI로 적용하세요.
+`supabase/migrations/`의 SQL을 파일명 순서대로 Supabase SQL Editor나 CLI로 적용하세요. **코드 배포보다 먼저** 적용해야 합니다.
 `subscriptions`, `user_settings` 테이블과 **본인 데이터만 접근하도록 하는 RLS 정책**이 들어 있습니다.
 
 ## 스크립트
@@ -75,3 +83,4 @@ supabase/migrations/      DB 스키마 + RLS
 
 - "오늘"은 항상 **KST(Asia/Seoul)** 기준입니다 (`getKSTDateString`). `new Date().toISOString()`을 직접 쓰면 KST 00~09시에 하루 전 날짜가 나옵니다.
 - 결제일이 말일(29~31일)인 달에 해당 일자가 없으면 그 달의 말일로 보정합니다. (예: 1/31 + 1개월 = 2/28)
+- 원래 결제 일자는 `billing_day` 컬럼에 따로 저장합니다. 이월은 항상 이 값을 기준으로 계산하므로 2월에 28일로 보정돼도 3월에는 31일로 돌아옵니다.
